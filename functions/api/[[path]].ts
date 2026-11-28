@@ -82,13 +82,12 @@ async function auth(req: Request, env: Env): Promise<TokenPayload | null> {
   if (!t) return null;
   const p = await verifyToken(t, env.JWT_SECRET);
   if (!p) return null;
-  // Offboarded staff lose access straight away.
-  const u = await env.DB.prepare('SELECT active FROM users WHERE id = ?').bind(p.uid).first<{ active: number }>();
-  if (!u || !u.active) return null;
-  if (p.vid) {
-    const v = await env.DB.prepare('SELECT active FROM vendors WHERE id = ?').bind(p.vid).first<{ active: number }>();
-    if (!v || (!v.active && !p.sup)) return null;
-  }
+  // Offboarded staff lose access straight away. One query for user + vendor.
+  const r = await env.DB.prepare('SELECT u.active AS ua, v.active AS va FROM users u LEFT JOIN vendors v ON v.id = ? WHERE u.id = ?')
+    .bind(p.vid, p.uid)
+    .first<{ ua: number; va: number | null }>();
+  if (!r || !r.ua) return null;
+  if (p.vid && (r.va == null || (!r.va && !p.sup))) return null;
   return p;
 }
 
@@ -99,6 +98,17 @@ function normPhone(p: unknown): string {
 
 const VENDOR_COLS = 'id, name, code, phone, upi_id, cutoff_hour, bottle_ml, active';
 const STAFF_COLS = 'id, vendor_id, name, phone, role, active';
+
+function meStatements(env: Env, uid: string, vid: string | null, admin: boolean): D1PreparedStatement[] {
+  return [
+    env.DB.prepare(`SELECT ${STAFF_COLS} FROM users WHERE id = ?`).bind(uid),
+    env.DB.prepare(`SELECT ${VENDOR_COLS} FROM vendors WHERE id = ?`).bind(vid),
+    env.DB.prepare(`SELECT ${STAFF_COLS} FROM users WHERE vendor_id = ? AND ? = 1 ORDER BY role, name`).bind(vid, admin ? 1 : 0),
+  ];
+}
+function meFrom(r: D1Result[], role: string, acting: boolean) {
+  return { user: r[0].results[0] ?? null, vendor: r[1].results[0] ?? null, staff: r[2].results, role, acting };
+}
 
 async function readBody(req: Request): Promise<any> {
   try {
@@ -145,9 +155,15 @@ export const onRequest: PagesFunction<Env> = async (ctx) => {
       if (code === 'admin') {
         user = await env.DB.prepare("SELECT * FROM users WHERE vendor_id IS NULL AND role = 'super' AND phone = ?").bind(phone).first();
       } else {
-        const v = await env.DB.prepare('SELECT id, active FROM vendors WHERE code = ?').bind(code).first<{ id: string; active: number }>();
-        if (!v || !v.active) return bad('Unknown business code', 401);
-        user = await env.DB.prepare('SELECT * FROM users WHERE vendor_id = ? AND phone = ?').bind(v.id, phone).first();
+        // Vendor and user in one query.
+        const rows = (
+          await env.DB.prepare('SELECT v.id AS v_id, v.active AS v_active, u.* FROM vendors v LEFT JOIN users u ON u.vendor_id = v.id AND u.phone = ? WHERE v.code = ?')
+            .bind(phone, code)
+            .all<any>()
+        ).results;
+        const v = rows[0];
+        if (!v || !v.v_active) return bad('Unknown business code', 401);
+        user = v.id ? v : null;
       }
       if (!user || !user.active) return bad('Check phone and PIN', 401);
       if (user.locked_until > Date.now()) return bad('Too many wrong PINs. Try again in 15 minutes.', 429);
@@ -158,9 +174,12 @@ export const onRequest: PagesFunction<Env> = async (ctx) => {
         await env.DB.prepare('UPDATE users SET failed = ?, locked_until = ? WHERE id = ?').bind(lock ? 0 : failed, lock, user.id).run();
         return bad('Check phone and PIN', 401);
       }
-      if (user.failed) await env.DB.prepare('UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?').bind(user.id).run();
       const token = await issue(env, { uid: user.id, vid: user.vendor_id, role: user.role });
-      return json({ token });
+      // Send the profile with the token so the app needs no second request.
+      const stmts = meStatements(env, user.id, user.vendor_id, user.role === 'admin');
+      if (user.failed) stmts.push(env.DB.prepare('UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?').bind(user.id));
+      const r = await env.DB.batch(stmts);
+      return json({ token, ...meFrom(r, user.role, false) });
     }
 
     // ---------- signed in ----------
@@ -169,10 +188,8 @@ export const onRequest: PagesFunction<Env> = async (ctx) => {
     const isAdmin = me.role === 'admin';
 
     if (path === 'me' && m === 'GET') {
-      const user = await env.DB.prepare(`SELECT ${STAFF_COLS} FROM users WHERE id = ?`).bind(me.uid).first();
-      const vendor = me.vid ? await env.DB.prepare(`SELECT ${VENDOR_COLS} FROM vendors WHERE id = ?`).bind(me.vid).first() : null;
-      const staff = isAdmin && me.vid ? (await env.DB.prepare(`SELECT ${STAFF_COLS} FROM users WHERE vendor_id = ? ORDER BY role, name`).bind(me.vid).all()).results : [];
-      return json({ user, vendor, staff, role: me.role, acting: !!me.sup });
+      const r = await env.DB.batch(meStatements(env, me.uid, me.vid, isAdmin));
+      return json(meFrom(r, me.role, !!me.sup));
     }
 
     if (path === 'sync' && m === 'POST') {
@@ -212,14 +229,17 @@ export const onRequest: PagesFunction<Env> = async (ctx) => {
             : `ON CONFLICT(id) DO UPDATE SET ${[...cols, 'updated_at'].map((c) => `${c} = excluded.${c}`).join(', ')} WHERE ${op.t}.vendor_id = excluded.vendor_id`;
         stmts.push(env.DB.prepare(`INSERT INTO ${op.t} (${names.join(', ')}) VALUES (${ph}) ${conflict}`).bind(row.id, me.vid, ...vals, stamp()));
       }
-      if (stmts.length) await env.DB.batch(stmts);
-
+      // Writes and the pull go to the database in ONE round trip (a batch runs in order, so reads see the writes).
       // Pull everything changed since the cursor (with a small overlap; re-sending rows is harmless).
       const since = Math.max(0, Number(b.cursor) || 0) - 5000;
       const rows: Record<string, unknown[]> = {};
       let cursor = Number(b.cursor) || 0;
       const reads = Object.entries(TABLES).filter(([, d]) => d.read.includes(me.role));
-      const res = await env.DB.batch(reads.map(([t]) => env.DB.prepare(`SELECT * FROM ${t} WHERE vendor_id = ? AND updated_at > ? ORDER BY updated_at LIMIT 5000`).bind(me.vid, since)));
+      const all = await env.DB.batch([
+        ...stmts,
+        ...reads.map(([t]) => env.DB.prepare(`SELECT * FROM ${t} WHERE vendor_id = ? AND updated_at > ? ORDER BY updated_at LIMIT 5000`).bind(me.vid, since)),
+      ]);
+      const res = all.slice(stmts.length);
       reads.forEach(([t], i) => {
         const r = res[i].results as any[];
         rows[t] = r;

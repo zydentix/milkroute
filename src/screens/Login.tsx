@@ -26,9 +26,9 @@ export default function Login({ onDone }: { onDone: (s: Session) => void }) {
     setBusy(true);
     try {
       const prev = await getMeta<Session>('session');
-      const { token } = await api('login', { code, phone, pin });
+      const me = await api('login', { code, phone, pin });
+      const token = me.token;
       await setMeta('token', token);
-      const me = await api('me');
       // A different person or business on this phone: start clean.
       if (prev && (prev.user?.id !== me.user?.id || prev.vendor?.id !== me.vendor?.id)) {
         await clearAll();

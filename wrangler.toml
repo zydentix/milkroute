@@ -7,3 +7,8 @@ binding = "DB"
 database_name = "milkroute"
 database_id = "45104b87-a3ae-450e-b4eb-cf2abb14c13d"
 migrations_dir = "migrations"
+
+# Run the API next to the database (it lives in Asia-Pacific, close to the vendors),
+# so the several database steps per request are local instead of crossing the world.
+[placement]
+mode = "smart"
