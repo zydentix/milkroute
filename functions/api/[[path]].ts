@@ -127,7 +127,19 @@ export const onRequest: PagesFunction<Env> = async (ctx) => {
 
   try {
     // ---------- public ----------
-    if (path === 'health') return json({ ok: true });
+    if (path === 'health') {
+      // Speed check: where the request landed and how long database steps take from there.
+      const db: number[] = [];
+      if (url.searchParams.get('db')) {
+        for (let i = 0; i < 3; i++) {
+          const t0 = Date.now();
+          await env.DB.prepare('SELECT 1').first();
+          db.push(Date.now() - t0);
+        }
+      }
+      const cf = (req as any).cf || {};
+      return json({ ok: true, colo: cf.colo || '', country: cf.country || '', city: cf.city || '', db_ms: db });
+    }
 
     if (path === 'setup' && m === 'POST') {
       // One-time creation of the super admin (Syed).

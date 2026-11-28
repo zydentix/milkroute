@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { fmtDate, rupees, toPaise, today, uid, addDays, parsePrices, priceOn } from '../../shared/logic';
 import type { Product, Staff } from '../../shared/types';
 import { db } from '../db';
-import { api, save, syncNow } from '../sync';
+import { API, api, save, syncNow } from '../sync';
 import { Header, Sheet, lastSyncText, useApp, useSync } from '../ui';
 
 export default function More() {
@@ -53,6 +53,7 @@ export default function More() {
           </div>
         )}
         {warnOut && <div className="warn-box mt">{s.pending} entries are not sent yet. Get signal and tap Sync now first, or tap Sign out again to drop them.</div>}
+        <SpeedCheck />
         <button className="btn ghost mt" onClick={doLogout}>
           Sign out
         </button>
@@ -380,5 +381,45 @@ function PaymentsList({ onClose }: { onClose: () => void }) {
         </div>
       ))}
     </Sheet>
+  );
+}
+
+function SpeedCheck() {
+  const [out, setOut] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function run() {
+    setBusy(true);
+    const lines: string[] = [];
+    try {
+      const trips: number[] = [];
+      let info: any = null;
+      for (let i = 0; i < 3; i++) {
+        const t0 = performance.now();
+        const r = await fetch(`${API}/api/health?db=1&n=${Date.now()}`, { cache: 'no-store' });
+        info = await r.json();
+        trips.push(Math.round(performance.now() - t0));
+      }
+      const ms = (a: number[]) => a.join(', ') + ' ms';
+      lines.push(`Server: ${info.colo || '?'} (${info.city || ''} ${info.country || ''})`);
+      lines.push(`Phone to server and back: ${ms(trips)}`);
+      lines.push(`Server to database: ${ms(info.db_ms)}`);
+      const conn = (navigator as any).connection;
+      if (conn?.effectiveType) lines.push(`Network: ${conn.effectiveType}${conn.rtt ? `, ~${conn.rtt} ms` : ''}`);
+    } catch (e: any) {
+      lines.push('Could not reach the server: ' + (e.message || e));
+    }
+    setOut(lines);
+    setBusy(false);
+  }
+  return (
+    <div className="card">
+      <div className="line">
+        <span>Speed check</span>
+        <button className="btn small" onClick={run} disabled={busy}>
+          {busy ? 'Checking…' : 'Run'}
+        </button>
+      </div>
+      {out && <pre className="msg">{out.join('\n')}</pre>}
+    </div>
   );
 }
