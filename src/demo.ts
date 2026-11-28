@@ -19,10 +19,11 @@ export async function seedDemo(): Promise<Session> {
   const vid = 'demo-vendor';
   const t = today();
   const now = Date.now();
-  const milk: Product = { id: 'milk-demo', vendor_id: vid, name: 'Milk', unit: 'L', price_paise: 6000, sort: 0 };
-  const curd: Product = { id: 'p-curd', vendor_id: vid, name: 'Curd', unit: 'cup', price_paise: 3000, sort: 1 };
-  const butter: Product = { id: 'p-butter', vendor_id: vid, name: 'Butter', unit: 'pkt', price_paise: 5500, sort: 2 };
-  const ghee: Product = { id: 'p-ghee', vendor_id: vid, name: 'Ghee 200g', unit: 'jar', price_paise: 16000, sort: 3 };
+  const milk: Product = { id: 'milk-demo', vendor_id: vid, kind: 'milk', name: 'Cow milk', unit: 'L', price_paise: 6000, prices: JSON.stringify([{ from: addDays(t, 3), paise: 6200 }]), sort: 0 };
+  const buffalo: Product = { id: 'milk-buffalo', vendor_id: vid, kind: 'milk', name: 'Buffalo milk', unit: 'L', price_paise: 7000, prices: '[]', sort: 1 };
+  const curd: Product = { id: 'p-curd', vendor_id: vid, kind: 'addon', name: 'Curd', unit: 'cup', price_paise: 3000, prices: '[]', sort: 1 };
+  const butter: Product = { id: 'p-butter', vendor_id: vid, kind: 'addon', name: 'Butter', unit: 'pkt', price_paise: 5500, prices: '[]', sort: 2 };
+  const ghee: Product = { id: 'p-ghee', vendor_id: vid, kind: 'addon', name: 'Ghee 200g', unit: 'jar', price_paise: 16000, prices: '[]', sort: 3 };
   const customers: Customer[] = NAMES.map((name, i) => {
     const a = AREAS[i % AREAS.length];
     return {
@@ -34,7 +35,8 @@ export async function seedDemo(): Promise<Session> {
       address: `${(i * 7) % 40 + 1}, ${a.streets[i % a.streets.length]}`,
       route_order: Math.floor(i / AREAS.length) + 1,
       litres: [1, 0.5, 1.5, 1, 2, 0.5][i % 6],
-      rate_paise: 6000,
+      milk_product_id: i % 4 === 2 ? buffalo.id : milk.id,
+      rate_paise: i === 7 ? 5800 : 0,
       start_date: addDays(t, -90),
       end_date: null,
       opening_due_paise: 0,
@@ -48,6 +50,7 @@ export async function seedDemo(): Promise<Session> {
   for (let d = start; d < t; d = addDays(d, 1)) {
     customers.forEach((c, i) => {
       const missed = (i * 31 + d.charCodeAt(9)) % 23 === 0;
+      const m = c.milk_product_id === buffalo.id ? buffalo : milk;
       const addons = i % 5 === 0 ? [{ product_id: curd.id, name: curd.name, qty: 1, price_paise: curd.price_paise }] : [];
       deliveries.push({
         id: deliveryId(c.id, d),
@@ -56,7 +59,9 @@ export async function seedDemo(): Promise<Session> {
         date: d,
         status: missed ? 'missed' : 'delivered',
         litres: missed ? 0 : c.litres,
-        rate_paise: c.rate_paise,
+        milk_product_id: m.id,
+        milk_name: m.name,
+        rate_paise: c.rate_paise || m.price_paise,
         addons: JSON.stringify(missed ? [] : addons),
         bottles_out: missed ? 0 : bottlesFor(c.litres, 500),
         bottles_in: missed ? 0 : bottlesFor(c.litres, 500),
@@ -73,14 +78,14 @@ export async function seedDemo(): Promise<Session> {
       vendor_id: vid,
       customer_id: c.id,
       date: addDays(t, -20 - (i % 5)),
-      amount_paise: Math.round(c.litres * 6000 * 30),
+      amount_paise: Math.round(c.litres * (c.milk_product_id === buffalo.id ? 7000 : 6000) * 30),
       method: i % 2 ? 'upi' : 'cash',
       note: '',
       by_user: 'demo-admin',
       created_at: now,
     }));
   await db.transaction('rw', [db.customers, db.products, db.changes, db.addons, db.deliveries, db.payments], async () => {
-    await db.products.bulkPut([milk, curd, butter, ghee]);
+    await db.products.bulkPut([milk, buffalo, curd, butter, ghee]);
     await db.customers.bulkPut(customers);
     await db.deliveries.bulkPut(deliveries);
     await db.payments.bulkPut(payments);

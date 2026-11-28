@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fmtDate, rupees, toPaise, today, uid, addDays } from '../../shared/logic';
+import { fmtDate, rupees, toPaise, today, uid, addDays, parsePrices, priceOn } from '../../shared/logic';
 import type { Product, Staff } from '../../shared/types';
 import { db } from '../db';
 import { api, save, syncNow } from '../sync';
@@ -127,82 +127,125 @@ function VendorSheet({ onClose }: { onClose: () => void }) {
 }
 
 function ItemsSheet({ onClose }: { onClose: () => void }) {
-  const { session, data, toast } = useApp();
-  const [milkRate, setMilkRate] = useState(String((data.milk?.price_paise || 0) / 100));
+  const { data } = useApp();
   const [edit, setEdit] = useState<Product | null>(null);
-
-  async function saveMilk() {
-    const id = data.milk?.id || `milk-${session.vendor!.id}`;
-    await save('products', { ...(data.milk || { id, name: 'Milk', unit: 'L', sort: 0 }), price_paise: toPaise(milkRate), deleted: 0 });
-    toast('Milk rate saved. Existing customers keep their own rate; change it on each customer if needed.');
-  }
-
+  const t = today();
   if (edit) return <ItemForm p={edit} onClose={() => setEdit(null)} />;
+  const row = (p: Product) => {
+    const next = parsePrices(p).find((x) => x.from > t);
+    return (
+      <button key={p.id} className="list-item" onClick={() => setEdit(p)}>
+        <span>
+          {p.name} <span className="muted">per {p.unit || 'item'}</span>
+          {next && (
+            <div className="muted small">
+              {rupees(next.paise)} from {fmtDate(next.from)}
+            </div>
+          )}
+        </span>
+        <b>{rupees(priceOn(p, t))}</b>
+      </button>
+    );
+  };
   return (
     <Sheet title="Items and prices" onClose={onClose}>
-      <label>
-        Milk rate for new customers (₹ per litre)
-        <div className="row gap">
-          <input value={milkRate} onChange={(e) => setMilkRate(e.target.value)} inputMode="decimal" />
-          <button className="btn small" onClick={saveMilk}>
-            Save
-          </button>
-        </div>
-      </label>
+      <h3>Milk types</h3>
+      {data.milks.map(row)}
+      <button className="btn mt" onClick={() => setEdit({ id: uid(), kind: 'milk', name: '', unit: 'L', price_paise: 0, prices: '[]', sort: data.milks.length + 1 })}>
+        + Add milk type
+      </button>
       <h3 className="mt">Add-ons</h3>
-      {data.products.map((p) => (
-        <button key={p.id} className="list-item" onClick={() => setEdit(p)}>
-          <span>
-            {p.name} <span className="muted">per {p.unit || 'item'}</span>
-          </span>
-          <b>{rupees(p.price_paise)}</b>
-        </button>
-      ))}
-      <button className="btn mt" onClick={() => setEdit({ id: uid(), name: '', unit: '', price_paise: 0, sort: data.products.length + 1 })}>
+      {data.products.map(row)}
+      <button className="btn mt" onClick={() => setEdit({ id: uid(), kind: 'addon', name: '', unit: '', price_paise: 0, prices: '[]', sort: data.products.length + 1 })}>
         + Add item
       </button>
-      <div className="muted small mt">Price changes apply to new deliveries. Past bills keep the old price.</div>
+      <div className="muted small mt">A price change applies to deliveries from its date. Bills for earlier days keep the old price.</div>
     </Sheet>
   );
 }
 
 function ItemForm({ p, onClose }: { p: Product; onClose: () => void }) {
-  const { toast } = useApp();
+  const { data, toast } = useApp();
+  const t = today();
+  const milk = p.kind === 'milk';
+  const isNew = !p.name;
   const [name, setName] = useState(p.name);
   const [unit, setUnit] = useState(p.unit);
-  const [price, setPrice] = useState(String(p.price_paise / 100));
+  const [price, setPrice] = useState(String(priceOn(p, t) / 100));
+  const [from, setFrom] = useState(t);
+  const [arm, setArm] = useState(false);
+  const pending = parsePrices(p).filter((x) => x.from > t);
+  const users = milk ? data.customers.filter((c) => c.milk_product_id === p.id && (!c.end_date || c.end_date > t)).length : 0;
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) return;
-    await save('products', { ...p, name: name.trim(), unit: unit.trim(), price_paise: toPaise(price), deleted: 0 });
-    toast('Saved');
+    const paise = toPaise(price);
+    let row: Product = { ...p, name: name.trim(), unit: milk ? 'L' : unit.trim(), deleted: 0 };
+    if (isNew) row = { ...row, price_paise: paise, prices: '[]' };
+    else if (paise !== priceOn(p, from)) {
+      // Record the new price from the chosen date; any later scheduled change is replaced.
+      const kept = parsePrices(p).filter((x) => x.from < from);
+      row = { ...row, prices: JSON.stringify([...kept, { from, paise }]) };
+    }
+    await save('products', row);
+    toast(isNew ? 'Added' : from > t && paise !== priceOn(p, from) ? `New price from ${fmtDate(from)}` : 'Saved');
+    onClose();
+  }
+  async function cancelPending() {
+    await save('products', { ...p, prices: JSON.stringify(parsePrices(p).filter((x) => x.from <= t)) });
+    toast('Scheduled price removed');
+    onClose();
+  }
+  async function remove() {
+    if (milk && users) return toast(`${users} customers take ${p.name}. Move them to another milk type first.`);
+    if (!arm) return setArm(true);
+    await save('products', { ...p, deleted: 1 });
     onClose();
   }
   return (
-    <Sheet title={p.name ? `Edit ${p.name}` : 'New item'} onClose={onClose}>
+    <Sheet title={isNew ? (milk ? 'New milk type' : 'New item') : `Edit ${p.name}`} onClose={onClose}>
       <form onSubmit={submit}>
         <label>
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Curd" autoFocus required />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={milk ? 'Cow milk, Buffalo milk, Toned…' : 'Curd'} autoFocus={isNew} required />
         </label>
+        {!milk && (
+          <label>
+            Unit
+            <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="cup, pkt, 200g" />
+          </label>
+        )}
         <label>
-          Unit
-          <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="cup, pkt, 200g" />
+          {milk ? 'Price per litre (₹)' : 'Price (₹)'}
+          <input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" required />
         </label>
-        <label>
-          Price (₹)
-          <input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
-        </label>
+        {!isNew && (
+          <label>
+            New price applies from
+            <input type="date" value={from} min={t} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+        )}
+        {pending.map((x) => (
+          <div className="warn-box" key={x.from}>
+            {rupees(x.paise)} from {fmtDate(x.from)}{' '}
+            <button type="button" className="link" onClick={cancelPending}>
+              Cancel this change
+            </button>
+          </div>
+        ))}
+        {milk && !isNew && <div className="muted small">{users} customers take this milk. Customers with a special rate keep their own rate.</div>}
         <button className="btn primary big mt">Save</button>
-        {p.name && (
-          <button type="button" className="btn ghost mt" onClick={() => save('products', { ...p, deleted: 1 }).then(onClose)}>
-            Remove item
+        {!isNew && (
+          <button type="button" className="btn ghost mt" onClick={remove}>
+            {arm ? 'Tap again to remove' : 'Remove'}
           </button>
         )}
       </form>
     </Sheet>
   );
 }
+
 
 function TeamSheet({ onClose }: { onClose: () => void }) {
   const { session, setSession, toast } = useApp();

@@ -5,7 +5,8 @@ import type { Addon, Change, Customer, Delivery, Payment, Product } from '../sha
 export interface Data {
   customers: Customer[]; // not deleted
   products: Product[]; // not deleted, add-ons only (milk excluded)
-  milk: Product | undefined;
+  milks: Product[]; // milk variants
+  milk: Product | undefined; // first variant, the default for new customers
   productMap: Map<string, Product>;
   changes: Change[];
   addons: Addon[];
@@ -13,7 +14,7 @@ export interface Data {
   payments: Payment[];
 }
 
-export const isMilk = (p: Product) => p.id.startsWith('milk-');
+export const isMilk = (p: Product) => p.kind === 'milk' || (!p.kind && p.id.startsWith('milk-'));
 
 export function useData(): Data | undefined {
   return useLiveQuery(async () => {
@@ -29,7 +30,8 @@ export function useData(): Data | undefined {
     return {
       customers: customers.filter((c) => !c.deleted),
       products: live.filter((p) => !isMilk(p)).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
-      milk: live.find(isMilk),
+      milks: live.filter(isMilk).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)),
+      milk: live.filter(isMilk).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name))[0],
       productMap: new Map(live.map((p) => [p.id, p])),
       changes: changes.filter((c) => !c.deleted),
       addons: addons.filter((a) => !a.deleted),

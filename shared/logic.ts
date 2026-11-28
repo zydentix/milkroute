@@ -1,4 +1,4 @@
-import type { Addon, AddonLine, Change, Customer, Delivery, Payment, Product, Vendor } from './types';
+import type { Addon, AddonLine, Change, Customer, Delivery, Payment, PriceChange, Product, Vendor } from './types';
 
 // ---------- dates ----------
 export function ymd(d: Date): string {
@@ -72,7 +72,35 @@ export interface DayPlan {
   paused: boolean;
   changed: boolean; // differs from default
   litres: number;
+  milk_product_id: string;
+  milk_name: string;
+  rate_paise: number; // per litre on this date
   addons: AddonLine[];
+}
+
+export function parsePrices(p: Pick<Product, 'prices'>): PriceChange[] {
+  try {
+    const v = JSON.parse(p.prices || '[]');
+    return Array.isArray(v) ? v.filter((x) => x && typeof x.from === 'string').sort((a, b) => a.from.localeCompare(b.from)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Price of a product on a date: the latest dated change on or before it, else the base price. */
+export function priceOn(p: Pick<Product, 'price_paise' | 'prices'>, date: string): number {
+  let price = p.price_paise;
+  for (const ch of parsePrices(p)) if (ch.from <= date) price = ch.paise;
+  return price;
+}
+
+/** The customer's milk variant and their rate per litre on a date (special rate wins). */
+export function milkFor(c: Customer, date: string, products: Map<string, Product>): { id: string; name: string; rate_paise: number } {
+  let p = products.get(c.milk_product_id);
+  if (!p || p.deleted) p = [...products.values()].find((x) => x.kind === 'milk' && !x.deleted);
+  const name = p?.name || 'Milk';
+  const rate = c.rate_paise > 0 ? c.rate_paise : p ? priceOn(p, date) : 0;
+  return { id: p?.id || '', name, rate_paise: rate };
 }
 
 export function isActiveOn(c: Customer, date: string): boolean {
@@ -89,7 +117,9 @@ export function planFor(
   addons: Addon[],
   products: Map<string, Product>,
 ): DayPlan {
-  if (!isActiveOn(c, date)) return { active: false, paused: false, changed: false, litres: 0, addons: [] };
+  const milk = milkFor(c, date, products);
+  const base = { milk_product_id: milk.id, milk_name: milk.name, rate_paise: milk.rate_paise };
+  if (!isActiveOn(c, date)) return { active: false, paused: false, changed: false, litres: 0, addons: [], ...base };
   let litres = c.litres;
   let latest = -1;
   let note = false;
@@ -111,7 +141,7 @@ export function planFor(
         if (!p || p.deleted) continue;
         const prev = lines.get(a.product_id);
         if (prev) prev.qty += a.qty;
-        else lines.set(a.product_id, { product_id: p.id, name: p.name, qty: a.qty, price_paise: p.price_paise });
+        else lines.set(a.product_id, { product_id: p.id, name: p.name, qty: a.qty, price_paise: priceOn(p, date), ...(p.kind === 'milk' ? { unit: 'L' } : {}) });
       }
     }
   }
@@ -121,6 +151,7 @@ export function planFor(
     changed: note && litres !== c.litres,
     litres: paused ? 0 : litres,
     addons: [...lines.values()],
+    ...base,
   };
 }
 
@@ -164,6 +195,7 @@ export interface DayTotals {
   bottles: number;
   stops: number;
   addons: { name: string; qty: number }[];
+  milk: { name: string; litres: number }[]; // litres per milk variant (incl. extra variants given as add-ons)
   paused: Customer[];
   changed: { c: Customer; litres: number }[];
 }
@@ -176,8 +208,9 @@ export function dayTotals(
   products: Map<string, Product>,
   bottleMl: number,
 ): DayTotals {
-  const t: DayTotals = { litres: 0, bottles: 0, stops: 0, addons: [], paused: [], changed: [] };
+  const t: DayTotals = { litres: 0, bottles: 0, stops: 0, addons: [], milk: [], paused: [], changed: [] };
   const add = new Map<string, number>();
+  const milk = new Map<string, number>();
   for (const c of customers) {
     const p = planFor(c, date, changes, addons, products);
     if (!p.active) continue;
@@ -188,10 +221,18 @@ export function dayTotals(
     t.stops++;
     t.litres += p.litres;
     t.bottles += bottlesFor(p.litres, bottleMl);
+    if (p.litres > 0) milk.set(p.milk_name, (milk.get(p.milk_name) || 0) + p.litres);
     if (p.changed) t.changed.push({ c, litres: p.litres });
-    for (const a of p.addons) add.set(a.name, (add.get(a.name) || 0) + a.qty);
+    for (const a of p.addons) {
+      if (products.get(a.product_id)?.kind === 'milk') {
+        milk.set(a.name, (milk.get(a.name) || 0) + a.qty);
+        t.litres += a.qty;
+        t.bottles += bottlesFor(a.qty, bottleMl);
+      } else add.set(a.name, (add.get(a.name) || 0) + a.qty);
+    }
   }
   t.addons = [...add.entries()].map(([name, qty]) => ({ name, qty }));
+  t.milk = [...milk.entries()].map(([name, litres]) => ({ name, litres })).sort((a, b) => b.litres - a.litres);
   return t;
 }
 
@@ -202,6 +243,7 @@ export interface BillLine {
   unit: string;
   rate_paise: number;
   amount_paise: number;
+  milk?: boolean;
 }
 
 export interface Bill {
@@ -238,14 +280,15 @@ export function billFor(c: Customer, from: string, to: string, deliveries: Deliv
     }
     delivered++;
     if (d.litres > 0) {
-      const k = `milk:${d.rate_paise}`;
-      const l = lines.get(k) || { label: 'Milk', qty: 0, unit: 'L', rate_paise: d.rate_paise, amount_paise: 0 };
+      const name = d.milk_name || 'Milk';
+      const k = `milk:${d.milk_product_id || name}:${d.rate_paise}`;
+      const l = lines.get(k) || { label: name, qty: 0, unit: 'L', rate_paise: d.rate_paise, amount_paise: 0, milk: true };
       l.qty += d.litres;
       lines.set(k, l);
     }
     for (const a of parseAddons(d)) {
       const k = `${a.product_id}:${a.price_paise}`;
-      const l = lines.get(k) || { label: a.name, qty: 0, unit: '', rate_paise: a.price_paise, amount_paise: 0 };
+      const l = lines.get(k) || { label: a.name, qty: 0, unit: a.unit === 'L' ? 'L' : '', rate_paise: a.price_paise, amount_paise: 0, milk: a.unit === 'L' };
       l.qty += a.qty;
       lines.set(k, l);
     }
@@ -255,7 +298,7 @@ export function billFor(c: Customer, from: string, to: string, deliveries: Deliv
   // keep line totals consistent with charges (rounding per delivery vs per line can differ by paise)
   const sum = out.reduce((s, l) => s + l.amount_paise, 0);
   if (out.length && sum !== charges) out[out.length - 1].amount_paise += charges - sum;
-  const rank = (l: BillLine) => (l.unit === 'L' && l.label === 'Milk' ? 0 : 1);
+  const rank = (l: BillLine) => (l.milk ? 0 : 1);
   out.sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label) || a.rate_paise - b.rate_paise);
   const pays = payments
     .filter((p) => !p.deleted && p.customer_id === c.id && p.date >= from && p.date <= to)

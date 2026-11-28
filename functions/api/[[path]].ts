@@ -12,12 +12,12 @@ interface Env {
 type Col = 's' | 'sn' | 'i' | 'r'; // string, nullable string, integer, real
 const TABLES: Record<string, { cols: Record<string, Col>; write: string[]; read: string[] }> = {
   customers: {
-    cols: { name: 's', phone: 's', area: 's', address: 's', route_order: 'i', litres: 'r', rate_paise: 'i', start_date: 's', end_date: 'sn', opening_due_paise: 'i', notes: 's', created_at: 'i', deleted: 'i' },
+    cols: { name: 's', phone: 's', area: 's', address: 's', route_order: 'i', litres: 'r', milk_product_id: 's', rate_paise: 'i', start_date: 's', end_date: 'sn', opening_due_paise: 'i', notes: 's', created_at: 'i', deleted: 'i' },
     write: ['admin'],
     read: ['admin', 'delivery'],
   },
   products: {
-    cols: { name: 's', unit: 's', price_paise: 'i', sort: 'i', deleted: 'i' },
+    cols: { kind: 's', name: 's', unit: 's', price_paise: 'i', prices: 's', sort: 'i', deleted: 'i' },
     write: ['admin'],
     read: ['admin', 'delivery'],
   },
@@ -32,7 +32,7 @@ const TABLES: Record<string, { cols: Record<string, Col>; write: string[]; read:
     read: ['admin', 'delivery'],
   },
   deliveries: {
-    cols: { customer_id: 's', date: 's', status: 's', litres: 'r', rate_paise: 'i', addons: 's', bottles_out: 'i', bottles_in: 'i', note: 's', by_user: 's', at: 'i', deleted: 'i' },
+    cols: { customer_id: 's', date: 's', status: 's', litres: 'r', milk_product_id: 's', milk_name: 's', rate_paise: 'i', addons: 's', bottles_out: 'i', bottles_in: 'i', note: 's', by_user: 's', at: 'i', deleted: 'i' },
     write: ['admin', 'delivery'],
     read: ['admin', 'delivery'],
   },
@@ -196,6 +196,7 @@ export const onRequest: PagesFunction<Env> = async (ctx) => {
           rejected.push(row.id);
           continue;
         }
+        if (op.t === 'products' && !['milk', 'addon'].includes(row.kind)) row.kind = 'addon';
         if (op.t === 'payments' && (!DATE.test(row.date) || !['cash', 'upi'].includes(row.method))) {
           rejected.push(row.id);
           continue;
@@ -294,7 +295,7 @@ export const onRequest: PagesFunction<Env> = async (ctx) => {
           env.DB.prepare("INSERT INTO users (id, vendor_id, name, phone, role, pin_hash, pin_salt, created_at) VALUES (?, ?, ?, ?, 'admin', ?, ?, ?)").bind(
             crypto.randomUUID(), vid, String(b.admin_name || 'Owner'), phone, hash, salt, now,
           ),
-          env.DB.prepare("INSERT INTO products (id, vendor_id, name, unit, price_paise, sort, updated_at) VALUES (?, ?, 'Milk', 'L', ?, 0, ?)").bind(`milk-${vid}`, vid, milkPrice, stamp()),
+          env.DB.prepare("INSERT INTO products (id, vendor_id, kind, name, unit, price_paise, sort, updated_at) VALUES (?, ?, 'milk', ?, 'L', ?, 0, ?)").bind(`milk-${vid}`, vid, String(b.milk_name || 'Milk').slice(0, 60), milkPrice, stamp()),
         ]);
         return json({ ok: true, id: vid });
       }

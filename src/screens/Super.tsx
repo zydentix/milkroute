@@ -72,7 +72,7 @@ export default function Super() {
 
 function NewVendor({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { toast } = useApp();
-  const [f, setF] = useState({ name: '', code: '', admin_name: '', admin_phone: '', admin_pin: '', milk: '60' });
+  const [f, setF] = useState({ name: '', code: '', admin_name: '', admin_phone: '', admin_pin: '', milk_name: 'Cow milk', milk: '60' });
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -109,7 +109,11 @@ function NewVendor({ onClose, onDone }: { onClose: () => void; onDone: () => voi
           <input value={f.admin_pin} onChange={set('admin_pin')} inputMode="numeric" required />
         </label>
         <label>
-          Milk rate ₹/L
+          First milk type (add more later in the app)
+          <input value={f.milk_name} onChange={set('milk_name')} />
+        </label>
+        <label>
+          Its price ₹/L
           <input value={f.milk} onChange={set('milk')} inputMode="decimal" />
         </label>
         <button className="btn primary big mt">Create vendor</button>

@@ -51,6 +51,17 @@ export default function Tomorrow() {
             </div>
           )}
         </div>
+        {t.milk.length > 1 && (
+          <div className="card">
+            <h3>Milk by type</h3>
+            {t.milk.map((m) => (
+              <div className="line" key={m.name}>
+                <span>{m.name}</span>
+                <b>{litresText(m.litres)}</b>
+              </div>
+            ))}
+          </div>
+        )}
         {t.addons.length > 0 && (
           <div className="card">
             <h3>Add-ons</h3>

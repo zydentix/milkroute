@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { addDays, bottlesFor, dayTotals, deliveryId, fmtDate, litresText, parseAddons, planFor, sortStops, today, type DayPlan } from '../../shared/logic';
+import { addDays, bottlesFor, priceOn, dayTotals, deliveryId, fmtDate, litresText, parseAddons, planFor, sortStops, today, type DayPlan } from '../../shared/logic';
 import type { AddonLine, Customer, Delivery } from '../../shared/types';
 import { save } from '../sync';
 import { Empty, Header, Sheet, Stepper, useApp } from '../ui';
@@ -58,7 +58,9 @@ export default function Round() {
       date,
       status: 'delivered',
       litres: s.plan.litres,
-      rate_paise: s.c.rate_paise,
+      milk_product_id: s.plan.milk_product_id,
+      milk_name: s.plan.milk_name,
+      rate_paise: s.plan.rate_paise,
       addons: JSON.stringify(s.plan.addons),
       bottles_out: bottlesFor(s.plan.litres, bottleMl),
       bottles_in: bottlesFor(s.plan.litres, bottleMl),
@@ -108,8 +110,14 @@ export default function Round() {
               <span>done</span>
             </div>
           </div>
-          {totals.addons.length > 0 && (
+          {(totals.milk.length > 1 || totals.addons.length > 0) && (
             <div className="addon-row">
+              {totals.milk.length > 1 &&
+                totals.milk.map((m) => (
+                  <span key={m.name} className="pill pill-info">
+                    {m.name} {litresText(m.litres)}
+                  </span>
+                ))}
               {totals.addons.map((a) => (
                 <span key={a.name} className="pill">
                   {a.name} × {+a.qty.toFixed(2)}
@@ -172,6 +180,7 @@ export default function Round() {
                     <div className="muted">{s.c.address}</div>
                     <div className="stop-qty">
                       <b>{st === 'missed' ? 'Missed' : litresText(litres)}</b>
+                      {data.milks.length > 1 && st !== 'missed' && <span className="muted"> {s.d?.milk_name || s.plan.milk_name}</span>}
                       {addons.map((a) => (
                         <span key={a.product_id} className="pill">
                           {a.name} × {a.qty}
@@ -249,8 +258,9 @@ function StopSheet({ stop, date, onClose, onSave }: { stop: Stop; date: string; 
   const [litres, setLitres] = useState(d ? d.litres : stop.plan.litres);
   const [addons, setAddons] = useState<AddonLine[]>(() => {
     const base = d ? parseAddons(d) : stop.plan.addons;
-    // offer every add-on so an extra can be given on the spot
-    return data.products.map((p) => base.find((a) => a.product_id === p.id) || { product_id: p.id, name: p.name, qty: 0, price_paise: p.price_paise });
+    // offer every add-on so an extra can be given on the spot; keep planned extras (e.g. a second milk variant)
+    const offered = data.products.map((p) => base.find((a) => a.product_id === p.id) || { product_id: p.id, name: p.name, qty: 0, price_paise: priceOn(p, date) });
+    return [...offered, ...base.filter((a) => !offered.some((o) => o.product_id === a.product_id))];
   });
   const [out, setOut] = useState(d ? d.bottles_out : bottlesFor(stop.plan.litres, bottleMl));
   const [inn, setInn] = useState(d ? d.bottles_in : bottlesFor(stop.plan.litres, bottleMl));
@@ -270,6 +280,7 @@ function StopSheet({ stop, date, onClose, onSave }: { stop: Stop; date: string; 
       bottles_out: out,
       bottles_in: inn,
       note,
+      ...(d ? {} : { milk_product_id: stop.plan.milk_product_id, milk_name: stop.plan.milk_name, rate_paise: stop.plan.rate_paise }),
     });
     onClose();
   }
@@ -302,13 +313,13 @@ function StopSheet({ stop, date, onClose, onSave }: { stop: Stop; date: string; 
       </div>
       {stop.c.notes && <div className="note mt">📝 {stop.c.notes}</div>}
       <div className="field-row">
-        <span>Milk</span>
+        <span>{d?.milk_name || stop.plan.milk_name}</span>
         <Stepper value={litres} onChange={setLitres} step={0.5} unit="L" />
       </div>
       {addons.map((a, i) => (
         <div className="field-row" key={a.product_id}>
           <span>{a.name}</span>
-          <Stepper value={a.qty} onChange={(n) => setAddons(addons.map((x, j) => (j === i ? { ...x, qty: n } : x)))} />
+          <Stepper value={a.qty} step={a.unit === 'L' ? 0.5 : 1} unit={a.unit} onChange={(n) => setAddons(addons.map((x, j) => (j === i ? { ...x, qty: n } : x)))} />
         </div>
       ))}
       <div className="field-row">

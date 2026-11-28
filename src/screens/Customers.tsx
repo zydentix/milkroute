@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
-  addDays, balanceAsOf, billFor, billMessage, fmtDate, fmtMonth, litresText, monthOf, monthRange, planFor, rupees, sortStops, toPaise, today, uid, waLink,
+  addDays, balanceAsOf, milkFor, priceOn, billFor, billMessage, fmtDate, fmtMonth, litresText, monthOf, monthRange, planFor, rupees, sortStops, toPaise, today, uid, waLink,
 } from '../../shared/logic';
 import type { Addon, Change, Customer } from '../../shared/types';
 import { save } from '../sync';
@@ -85,14 +85,15 @@ export default function Customers() {
 
 function CustomerForm({ c, onClose, onSaved }: { c?: Customer; onClose: () => void; onSaved?: (id: string) => void }) {
   const { data, toast } = useApp();
-  const defaultRate = data.milk?.price_paise || 0;
   const [f, setF] = useState({
+    milk: c?.milk_product_id && data.productMap.has(c.milk_product_id) ? c.milk_product_id : data.milk?.id || '',
+    special: !!c && c.rate_paise > 0,
     name: c?.name || '',
     phone: c?.phone || '',
     area: c?.area || '',
     address: c?.address || '',
     litres: c?.litres ?? 1,
-    rate: String((c?.rate_paise ?? defaultRate) / 100),
+    rate: c && c.rate_paise > 0 ? String(c.rate_paise / 100) : '',
     start_date: c?.start_date || addDays(today(), 1),
     opening: c ? String(c.opening_due_paise / 100) : '0',
     notes: c?.notes || '',
@@ -103,6 +104,8 @@ function CustomerForm({ c, onClose, onSaved }: { c?: Customer; onClose: () => vo
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!f.name.trim()) return toast('Enter a name');
+    if (!f.milk) return toast('Add a milk type first in More → Items and prices');
+    if (f.special && toPaise(f.rate) <= 0) return toast('Enter the special rate');
     const id = c?.id || uid();
     const maxOrder = Math.max(0, ...data.customers.filter((x) => x.area === f.area.trim()).map((x) => x.route_order || 0));
     const row: Customer = {
@@ -113,7 +116,8 @@ function CustomerForm({ c, onClose, onSaved }: { c?: Customer; onClose: () => vo
       area: f.area.trim(),
       address: f.address.trim(),
       litres: Number(f.litres) || 0,
-      rate_paise: toPaise(f.rate),
+      milk_product_id: f.milk,
+      rate_paise: f.special ? toPaise(f.rate) : 0,
       start_date: f.start_date,
       opening_due_paise: toPaise(f.opening),
       notes: f.notes.trim(),
@@ -153,10 +157,23 @@ function CustomerForm({ c, onClose, onSaved }: { c?: Customer; onClose: () => vo
           <span>Milk per day</span>
           <Stepper value={Number(f.litres)} onChange={(n) => setF({ ...f, litres: n })} step={0.5} unit="L" />
         </div>
-        <label>
-          Rate per litre (₹)
-          <input value={f.rate} onChange={set('rate')} inputMode="decimal" />
+        <label>Milk type</label>
+        <div className="chips-scroll">
+          {data.milks.map((m) => (
+            <button type="button" key={m.id} className={`pill-btn ${f.milk === m.id ? 'on' : ''}`} onClick={() => setF({ ...f, milk: m.id })}>
+              {m.name} · {rupees(priceOn(m, today()))}/L
+            </button>
+          ))}
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={f.special} onChange={(e) => setF({ ...f, special: e.target.checked })} /> Special rate for this customer
         </label>
+        {f.special && (
+          <label>
+            Special rate per litre (₹)
+            <input value={f.rate} onChange={set('rate')} inputMode="decimal" placeholder="e.g. 58" />
+          </label>
+        )}
         <label>
           Start date
           <input type="date" value={f.start_date} onChange={set('start_date')} />
@@ -212,7 +229,8 @@ function CustomerDetail({ c, onBack }: { c: Customer; onBack: () => void }) {
           <div className="line">
             <span>Daily milk</span>
             <b>
-              {litresText(c.litres)} × {rupees(c.rate_paise)}
+              {litresText(c.litres)} {milkFor(c, t, data.productMap).name} × {rupees(milkFor(c, t, data.productMap).rate_paise)}
+              {c.rate_paise > 0 ? ' (special)' : ''}
             </b>
           </div>
           <div className="line">
@@ -410,12 +428,14 @@ function ChangeSheet({ c, cutoff, onClose }: { c: Customer; cutoff: number; onCl
 function AddonSheet({ c, cutoff, onClose }: { c: Customer; cutoff: number; onClose: () => void }) {
   const { data, toast } = useApp();
   const tm = addDays(today(), 1);
-  const [pid, setPid] = useState(data.products[0]?.id || '');
+  const choices = [...data.products, ...data.milks.filter((m) => m.id !== c.milk_product_id)];
+  const [pid, setPid] = useState(choices[0]?.id || '');
+  const isMilkPick = data.productMap.get(pid)?.kind === 'milk';
   const [qty, setQty] = useState(1);
   const [from, setFrom] = useState(tm);
   const [to, setTo] = useState(tm);
   const warn = cutoffWarning(from, cutoff);
-  if (!data.products.length) {
+  if (!choices.length) {
     return (
       <Sheet title="Add-ons" onClose={onClose}>
         <Empty>No add-on items yet. Add curd, butter and prices in More → Items and prices.</Empty>
@@ -432,15 +452,16 @@ function AddonSheet({ c, cutoff, onClose }: { c: Customer; cutoff: number; onClo
   return (
     <Sheet title="Add curd, butter…" onClose={onClose}>
       <div className="chips-scroll">
-        {data.products.map((p) => (
-          <button key={p.id} className={`pill-btn ${pid === p.id ? 'on' : ''}`} onClick={() => setPid(p.id)}>
-            {p.name} · {rupees(p.price_paise)}
+        {choices.map((p) => (
+          <button key={p.id} className={`pill-btn ${pid === p.id ? 'on' : ''}`} onClick={() => { setPid(p.id); setQty(p.kind === 'milk' ? 0.5 : 1); }}>
+            {p.name} · {rupees(priceOn(p, from))}
+            {p.kind === 'milk' ? '/L' : ''}
           </button>
         ))}
       </div>
       <div className="field-row">
         <span>Quantity per day</span>
-        <Stepper value={qty} onChange={setQty} />
+        <Stepper value={qty} onChange={setQty} step={isMilkPick ? 0.5 : 1} unit={isMilkPick ? 'L' : undefined} />
       </div>
       <div className="row gap wrap">
         <button className="pill-btn" onClick={() => { setFrom(tm); setTo(tm); }}>

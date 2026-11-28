@@ -36,7 +36,8 @@ export interface Customer extends Synced {
   address: string;
   route_order: number;
   litres: number; // default daily litres
-  rate_paise: number; // per litre
+  milk_product_id: string; // milk variant
+  rate_paise: number; // special rate per litre; 0 = use the variant's price
   start_date: string;
   end_date: string | null; // offboarded from this date (no deliveries on/after)
   opening_due_paise: number; // dues (+) or advance (-) when onboarded
@@ -44,10 +45,17 @@ export interface Customer extends Synced {
   created_at?: number;
 }
 
+export interface PriceChange {
+  from: string; // YYYY-MM-DD
+  paise: number;
+}
+
 export interface Product extends Synced {
+  kind: 'milk' | 'addon';
   name: string;
-  unit: string; // 'pkt', 'cup', 'kg'...
-  price_paise: number;
+  unit: string; // 'L' for milk; 'pkt', 'cup', 'kg'... for add-ons
+  price_paise: number; // price before any dated change
+  prices: string; // JSON PriceChange[]: new price from a date
   sort: number;
 }
 
@@ -76,6 +84,7 @@ export interface AddonLine {
   name: string;
   qty: number;
   price_paise: number;
+  unit?: string; // 'L' when the add-on is an extra milk variant
 }
 
 export interface Delivery extends Synced {
@@ -83,7 +92,9 @@ export interface Delivery extends Synced {
   date: string;
   status: 'delivered' | 'missed';
   litres: number;
-  rate_paise: number;
+  milk_product_id: string;
+  milk_name: string;
+  rate_paise: number; // price per litre on that day (kept, so later price changes do not alter old bills)
   addons: string; // JSON AddonLine[]
   bottles_out: number;
   bottles_in: number;
