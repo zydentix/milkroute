@@ -1,0 +1,32 @@
+{
+  "name": "milkroute",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "test": "vitest run",
+    "pages:dev": "wrangler pages dev dist --d1 DB --port 8788",
+    "db:migrate:local": "wrangler d1 migrations apply milkroute --local",
+    "db:migrate": "wrangler d1 migrations apply milkroute --remote",
+    "deploy": "npm run build && wrangler pages deploy dist --project-name milkroute"
+  },
+  "dependencies": {
+    "dexie": "^4.4.7",
+    "dexie-react-hooks": "^1.1.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261128.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6",
+    "vite-plugin-pwa": "^1.3.0",
+    "vitest": "^3.2.7",
+    "wrangler": "^4.169.0"
+  },
+  "private": true,
+  "type": "module"
+}
