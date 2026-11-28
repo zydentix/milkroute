@@ -5,5 +5,5 @@ compatibility_date = "2026-11-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "milkroute"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "45104b87-a3ae-450e-b4eb-cf2abb14c13d"
 migrations_dir = "migrations"

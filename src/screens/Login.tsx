@@ -53,6 +53,8 @@ export default function Login({ onDone }: { onDone: (s: Session) => void }) {
     onDone(await seedDemo());
   }
 
+  if (location.hash === '#setup') return <Setup />;
+
   if (import.meta.env.VITE_PREVIEW)
     return (
       <div className="login">
@@ -123,6 +125,50 @@ export default function Login({ onDone }: { onDone: (s: Session) => void }) {
       <button className="btn ghost" onClick={demo} disabled={busy}>
         Try with sample data
       </button>
+    </div>
+  );
+}
+
+/** One-time creation of the Zydentix super admin. The server refuses it once a super admin exists. */
+function Setup() {
+  const [f, setF] = useState({ key: '', name: '', phone: '', pin: '' });
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setErr('');
+    try {
+      await api('setup', { ...f, key: f.key.trim().toUpperCase() });
+      localStorage.setItem('mr_code', 'admin');
+      localStorage.setItem('mr_phone', f.phone.trim());
+      setMsg('Done. Sign in with business code admin, your phone and PIN.');
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
+  return (
+    <div className="login">
+      <div className="brand">
+        <div className="logo">🥛</div>
+        <h1>MilkRoute setup</h1>
+        <p>Create the Zydentix super admin (one time only)</p>
+      </div>
+      {msg ? (
+        <div className="card">
+          <p>{msg}</p>
+          <a className="btn primary big" href="./" onClick={() => { location.hash = ''; }}>Go to sign in</a>
+        </div>
+      ) : (
+        <form className="card" onSubmit={submit}>
+          <label>Setup key<input value={f.key} onChange={set('key')} autoCapitalize="characters" required /></label>
+          <label>Your name<input value={f.name} onChange={set('name')} required /></label>
+          <label>Your phone<input value={f.phone} onChange={set('phone')} inputMode="tel" required /></label>
+          <label>PIN (4 to 6 digits)<input value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, '').slice(0, 6) })} inputMode="numeric" type="password" required /></label>
+          {err && <div className="err">{err}</div>}
+          <button className="btn primary big">Create super admin</button>
+        </form>
+      )}
     </div>
   );
 }
